@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧树 AI 答题助手
 // @namespace    https://scriptcat.org/
-// @version      1.3.1
+// @version      2.1.1
 // @description  一个脚本覆盖两个页面：共享课作业(stuExamWeb)抓包解析题目 + 翻转课作业(atHomeworkExam)遍历抓取题目，均附带提示词交由后台 DeepSeek 获取答案 JSON 并自动作答
 // @author       jjj
 // @match        *://onlineexamh5new.zhihuishu.com/stuExamWeb.html*
@@ -611,7 +611,7 @@
 
         /* ---------- A1. 内置提示词（两个站点共用） ---------- */
         /* ================== 2. 内置提示词（来自 1.js） ================== */
-        const AI_PROMPT = `你是一名极其严谨、追求零失误的答题专家。请对下面每道题进行深入思考、反复推敲，再给出最终答案。
+        const AI_PROMPT = `完成下面的题目，按题号顺序逐题作答。每题先读懂题意，再分析每个选项或空位，最后下结论；不要跳读题干，不要凭第一印象作答。
 
 【答题流程（务必在内部完整执行）】
 第一步 逐题精读：完整阅读题干，标出关键词、限定词（"都""仅""最""根本""前提""不包括"等）、否定词，以及题型（单选/多选/判断/填空等），避免因粗心误判。
@@ -999,6 +999,32 @@
     .zai-toast{font-size:11.5px;padding:9px 11px;}
     .zai-notice{padding:14px 16px;font-size:12px;}
 }
+
+/* ===================== 题目文本编辑弹窗（发送给 AI 前可修改） ===================== */
+.zai-editor-mask{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(45,36,24,.42);animation:zai-editor-fade .16s ease-out;}
+.zai-editor{width:min(640px,94vw);max-height:86vh;display:flex;flex-direction:column;background:#fdf9f0;border:1px solid #e0d4bc;border-radius:14px;overflow:hidden;box-shadow:0 24px 64px -28px rgba(60,48,32,.6);color:#3d3226;font-family:ui-monospace,'Cascadia Code',Consolas,Menlo,monospace;font-size:12px;animation:zai-editor-in .2s cubic-bezier(.2,.7,.3,1);}
+.zai-editor-head{display:flex;align-items:flex-start;gap:10px;padding:13px 16px 11px;border-bottom:1px solid #e6dbc4;background:linear-gradient(135deg,#f0e5d1 0%,#e6d8ba 100%);}
+.zai-editor-title{font-size:13px;font-weight:700;color:#4a3a24;}
+.zai-editor-sub{margin-top:3px;font-size:11px;color:#8a7a62;line-height:1.5;}
+.zai-editor-x{margin-left:auto;width:26px;height:26px;border:1px solid #d9cbb0;border-radius:7px;background:#fffdf8;color:#8a7a62;font-family:inherit;font-size:14px;line-height:1;cursor:pointer;}
+.zai-editor-x:hover{background:#f3ecdd;color:#4a3a24;}
+.zai-editor-body{padding:12px 16px;overflow:auto;flex:1;}
+.zai-editor-ta{display:block;width:100%;min-height:320px;max-height:52vh;resize:vertical;box-sizing:border-box;border:1px solid #d9cbb0;border-radius:8px;padding:10px 12px;background:#fffdf8;color:#3d3226;outline:none;font-family:inherit;font-size:12px;line-height:1.7;}
+.zai-editor-ta:focus{border-color:#c9a227;box-shadow:0 0 0 3px rgba(201,162,39,.16);}
+.zai-editor-foot{display:flex;align-items:center;gap:8px;padding:11px 16px;border-top:1px solid #e6dbc4;background:#f7f0e2;}
+.zai-editor-hint{font-size:11px;color:#8a7a62;}
+.zai-editor-gap{flex:1;}
+.zai-editor-btn{height:30px;padding:0 14px;border:1px solid #d9cbb0;border-radius:7px;background:#fffdf8;color:#4a3a24;font-family:inherit;font-size:12px;cursor:pointer;}
+.zai-editor-btn:hover{background:#f3ecdd;}
+.zai-editor-btn-main{background:linear-gradient(135deg,#d8b45a,#c9a227);border-color:#c9a227;color:#fff;font-weight:600;}
+.zai-editor-btn-main:hover{filter:brightness(1.05);}
+@keyframes zai-editor-fade{from{opacity:0;}to{opacity:1;}}
+@keyframes zai-editor-in{from{opacity:0;transform:translateY(8px) scale(.99);}to{opacity:1;transform:none;}}
+@media (max-width:560px){
+    .zai-editor-mask{padding:12px;}
+    .zai-editor-ta{min-height:220px;max-height:46vh;}
+    .zai-editor-hint{display:none;}
+}
 `;
 
         function injectStyle() {
@@ -1014,6 +1040,89 @@
             if (cls) e.className = cls;
             if (text != null) e.textContent = text;
             return e;
+        }
+
+        /**
+         * 发送前可编辑的文本弹窗：抓完题目后弹出，用户过一眼、改完再发送给 AI。
+         * opts: {title, sub, text, okText}
+         * 返回 Promise<string|null>，null 表示用户取消。
+         */
+        function openTextEditor(opts) {
+            opts = opts || {};
+            return new Promise(function (resolve) {
+                const mask = h('div', 'zai-editor-mask');
+                const card = h('div', 'zai-editor');
+
+                const head = h('div', 'zai-editor-head');
+                const headL = h('div');
+                headL.appendChild(h('div', 'zai-editor-title', opts.title || '题目文本（可修改后发送）'));
+                headL.appendChild(h('div', 'zai-editor-sub', opts.sub || '确认无误后点「发送给 AI」，本次运行只会提问一次'));
+                head.appendChild(headL);
+                const x = h('button', 'zai-editor-x', '×');
+                x.type = 'button';
+                head.appendChild(x);
+
+                const body = h('div', 'zai-editor-body');
+                const ta = h('textarea', 'zai-editor-ta');
+                ta.value = opts.text || '';
+                body.appendChild(ta);
+
+                const foot = h('div', 'zai-editor-foot');
+                foot.appendChild(h('span', 'zai-editor-hint', '可删减题目、补充要求；Ctrl+Enter 直接发送'));
+                foot.appendChild(h('span', 'zai-editor-gap'));
+                const cancel = h('button', 'zai-editor-btn', '取消');
+                cancel.type = 'button';
+                const ok = h('button', 'zai-editor-btn zai-editor-btn-main', opts.okText || '发送给 AI');
+                ok.type = 'button';
+                foot.appendChild(cancel);
+                foot.appendChild(ok);
+
+                card.appendChild(head);
+                card.appendChild(body);
+                card.appendChild(foot);
+                mask.appendChild(card);
+                document.body.appendChild(mask);
+                try {
+                    ta.focus();
+                } catch (e) {
+                }
+
+                function close(val) {
+                    document.removeEventListener('keydown', onKey, true);
+                    mask.remove();
+                    resolve(val);
+                }
+
+                function onKey(e) {
+                    if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        close(null);
+                        return;
+                    }
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        ok.click();
+                    }
+                }
+
+                function submit() {
+                    const v = (ta.value || '').trim();
+                    if (!v) {
+                        ta.focus();
+                        return;
+                    }
+                    close(v);
+                }
+
+                x.addEventListener('click', () => close(null));
+                cancel.addEventListener('click', () => close(null));
+                mask.addEventListener('click', e => {
+                    if (e.target === mask) close(null);
+                });
+                ok.addEventListener('click', submit);
+                document.addEventListener('keydown', onKey, true);
+            });
         }
 
         // 面板 / 气泡只保留文字，去掉文案里的 emoji 图标
@@ -1433,6 +1542,8 @@
                 };
                 // 已知题目总数时，面板侧的兜底判定要求答案数不少于它，避免把流式输出到一半的 JSON 当完整答案
                 const expectedCount = Number(opts.expectedCount) || 0;
+                // 严格一次提问：关掉"无响应就重开工作页重问"的兜底，避免同一次运行里问两遍
+                const noRedispatch = !!opts.noRedispatch;
 
                 return new Promise(function (resolve) {
                     let settled = false;
@@ -1558,7 +1669,8 @@
                             return;
                         }
                         // 关掉的标签页无法激活，直接换一张新标签页重新提问
-                        if (!redispatched && (dead || now - startedAt > 60000)) {
+                        // （noRedispatch 时不做，避免一次运行里问第二遍）
+                        if (!redispatched && !noRedispatch && (dead || now - startedAt > 60000)) {
                             redispatched = true;
                             redispatch();
                             return;
@@ -1590,6 +1702,13 @@
                     }
 
                     const timer = setTimeout(function () {
+                        // 超时前若已经解析出（哪怕不完整的）答案，也先收下：
+                        // 少几题总比白问一次好，缺的题下次运行再补问
+                        const partialAns = lastText ? extractAnswersFromText(lastText) : null;
+                        if (partialAns && Object.keys(partialAns).length) {
+                            finish({answers: partialAns, raw: lastText, partial: true});
+                            return;
+                        }
                         finish({error: '等待超时：请确认后台 DeepSeek 标签页已登录且未关闭'});
                     }, timeoutMs);
 
@@ -2534,7 +2653,7 @@
                         setStatus('未找到题目（.examPaper_subject），请确认答题页已加载', 'warn');
                         return;
                     }
-                    const text = buildAIText();
+                    let text = buildAIText();
                     if (!text) {
                         setStatus('题目文本构建失败', 'error');
                         return;
@@ -2551,6 +2670,20 @@
 
                     running = true;
                     setButtonsBusy(true);
+
+                    // 抓完先弹窗让用户过一眼：可删题、补要求，确认后才真正提问
+                    const edited = await openTextEditor({
+                        title: '题目文本（' + (expectedCount || '全部') + ' 题，发送前可修改）',
+                        sub: '确认无误后点「发送给 AI」；本次运行只会提问一次',
+                        text: text
+                    });
+                    if (edited == null) {
+                        setStatus('已取消发送，未消耗提问', 'warn');
+                        running = false;
+                        setButtonsBusy(false);
+                        return;
+                    }
+                    text = edited;
                     setStatus('🤖 正在联系后台 DeepSeek…', 'info');
 
                     let res = null;
@@ -3002,6 +3135,7 @@
                 // 已抓取的题目（标准化为与 3.js 一致的结构，复用渲染与提示词构建）
                 let caughtQuestions = [];
                 let catching = false;
+                let paperSig = '';   // 已抓取题目对应的作业标识，用于判断能否复用缓存
 
 
                 // 当前可见的题目框（页面一次只展示一题）
@@ -3028,6 +3162,125 @@
                     const tit = (box.querySelector('.questionTit')?.textContent || '').trim();
                     const m = tit.match(/\d+/);
                     return m ? m[0] : null;
+                }
+
+                // 答题卡的题号项：页面一次只渲染一道题，靠点击题号切题最稳
+                function numberItems() {
+                    return Array.from(document.querySelectorAll('.jobclassallnumber-div ul li'));
+                }
+
+                // 页面声明的总题数（右侧「题目数 44」），用来校验有没有漏抓
+                function declaredTotal() {
+                    const el = document.querySelector('.questionNumber-div .Totalscorenum-p');
+                    const n = el ? parseInt((el.textContent || '').trim(), 10) : 0;
+                    return isNaN(n) ? 0 : n;
+                }
+
+                // 点击答题卡第 idx 个题号，并确认当前题号确实变成了它
+                async function gotoNumber(idx) {
+                    // 题号列表会被重新渲染，点击可能落空：每次都重查节点并重试几次
+                    for (let attempt = 0; attempt < 3; attempt++) {
+                        const items = numberItems();
+                        if (idx < 0 || idx >= items.length) return false;
+                        const li = items[idx];
+                        const want = (li.textContent || '').trim();
+                        if (!want) {
+                            li.click();
+                            await sleep(300);
+                            return true;
+                        }
+                        // 已经停在这一题就不用点：点当前题往往不触发任何事件，白等一轮
+                        if (String(getCurrentNum()) === want) return true;
+                        li.click();
+                        if (await waitNumIs(want, 900)) return true;
+                        // 有的页面把点击处理绑在外层 span 上
+                        try {
+                            if (li.parentElement) li.parentElement.click();
+                        } catch (e) {
+                        }
+                        if (await waitNumIs(want, 900)) return true;
+                        await sleep(120);
+                    }
+                    return false;
+                }
+
+                // 前进一题：优先点「下一题」，按钮不可点或点了没反应时用答题卡兜底
+                async function stepNext() {
+                    const before = getCurrentNum();
+                    const next = getSwitchBtn('下一题');
+                    if (next.btn && next.canClick) {
+                        const after = await clickNextAndWait(next.btn);
+                        if (after && after !== before) return after;
+                    }
+                    const items = numberItems();
+                    const idx = items.findIndex(li => (li.textContent || '').trim() === String(before));
+                    if (idx >= 0) {
+                        if (idx + 1 >= items.length) return null;   // 已经是最后一题
+                        if (await gotoNumber(idx + 1)) return getCurrentNum();
+                    }
+                    return null;
+                }
+
+                // 抓取时读取当前题：题号先变、内容后渲染，读到"题干真的换了且结构完整"才采用
+                async function readCatchReady(lastStem, lastNum) {
+                    for (let i = 0; i < 10; i++) {
+                        const q = readQuestionForCatch();
+                        // 题干相同但题号不同也算新题（少数题面会重复，比如都是「略」）
+                        const fresh = q && (q.stem !== lastStem || String(q.num) !== String(lastNum));
+                        if (q && fresh && q.stem && q.stem !== '无内容' &&
+                            (q.options.length > 0 || isTextQuestion(q.typeName))) {
+                            return q;
+                        }
+                        await sleep(70);
+                    }
+                    return null;
+                }
+
+                // 抓取专用前进：优先点答题卡的下一个题号（「下一题」按钮在这个页面经常点不动），
+                // 答题卡不可用或跳不动时再退回点「下一题」
+                async function nextForCatch() {
+                    const before = getCurrentNum();
+                    const items = numberItems();
+                    const idx = items.findIndex(li => (li.textContent || '').trim() === String(before));
+                    if (idx >= 0) {
+                        if (idx + 1 >= items.length) return false;      // 已经是最后一题
+                        if (await gotoNumber(idx + 1)) return true;
+                    }
+
+                    const btn = getSwitchBtn('下一题');
+                    if (!btn.btn || !btn.canClick) return false;
+                    btn.btn.click();
+                    const n = await waitNumChange(before, 1200);
+                    return !!(n && n !== before);
+                }
+
+                // 点了前进但内容没刷新时：用答题卡退回一题再回来，重新触发一次渲染
+                async function bounceNext() {
+                    const before = getCurrentNum();
+                    const items = numberItems();
+                    const idx = items.findIndex(li => (li.textContent || '').trim() === String(before));
+                    if (idx > 0) {
+                        if (!await gotoNumber(idx - 1)) return false;
+                        return await gotoNumber(idx);
+                    }
+                    // 第一题无法回退：退回点「上一题/下一题」的老办法
+                    const prev = getSwitchBtn('上一题');
+                    if (!prev.btn || !prev.canClick) return false;
+                    prev.btn.click();
+                    await sleep(200);
+                    const next = getSwitchBtn('下一题');
+                    if (!next.btn || !next.canClick) return false;
+                    next.btn.click();
+                    await sleep(260);
+                    return String(getCurrentNum()) === String(before);
+                }
+
+                // 作业标识：题号列表的文字序列。用来判断缓存里的题目是不是同一份卷，
+                // 是同一份就复用，不必每次点 AI 都重新遍历全卷。
+                function paperSignature() {
+                    const lis = document.querySelectorAll('.jobclassallnumber-div ul li');
+                    if (!lis.length) return '';
+                    return Array.prototype.map.call(lis, li => (li.textContent || '').trim()).join(',');
                 }
 
                 // 题型：单选 / 多选 / 判断 / 填空 / 问答
@@ -3068,7 +3321,8 @@
                         const contentEl = el.querySelector('.optionContent');
                         const content = (contentEl?.innerText || labelText).trim();
                         let letter = '';
-                        const m = labelText.match(/^\s*([A-Za-z])\s*[.、:：\s]?/);
+                        // 必须有明确分隔符才算选项字母：不然内容以字母开头（如「DNA复制」）会被误取成 D
+                        const m = labelText.match(/^\s*([A-Za-z])(?:\s*[.、:：)]|\s+|$)/);
                         if (m) letter = m[1].toUpperCase();
                         if (!letter) letter = String.fromCharCode(65 + idx);
                         return {el, letter, content, labelText};
@@ -3095,13 +3349,19 @@
                     return readTextFields(box).map(el => String(el.value || '').trim());
                 }
 
-                // 用原生 setter 写值并派发事件，兼容 Vue / Element Plus 的双向绑定
-                function setFieldValue(el, value) {
+                // 用原生 setter 写值并派发事件，兼容 Vue / Element Plus 的双向绑定。
+                // 刻意不失焦：多空题逐空写入时，每写一个空就 blur 会让页面按"当前聚焦的空"
+                // 整题保存，前面写的空被覆盖（现象：多空题最后只剩一个空有值）。
+                function writeFieldValue(el, value) {
                     const text = String(value == null ? '' : value);
                     const Win = pageWindow || window;
                     try {
-                        el.focus();
+                        el.focus({preventScroll: true});
                     } catch (e) {
+                        try {
+                            el.focus();
+                        } catch (e2) {
+                        }
                     }
                     const proto = el.tagName === 'TEXTAREA'
                         ? (Win.HTMLTextAreaElement || HTMLTextAreaElement).prototype
@@ -3117,8 +3377,14 @@
                         el.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true, data: text}));
                     } catch (e) {
                     }
+                }
+
+                // 统一收尾：等全部空写完后只失焦一次，触发页面保存
+                function blurTextFields(box) {
                     try {
-                        el.blur();
+                        const fields = readTextFields(box || getVisibleBox());
+                        const last = fields[fields.length - 1];
+                        if (last && typeof last.blur === 'function') last.blur();
                     } catch (e) {
                     }
                 }
@@ -3195,12 +3461,19 @@
                             }
                         }
 
-                        fields.forEach((el, i) => {
+                        // 逐空写入：写一个 → 等一拍 → 重新查节点（页面收到 input 会重渲染，
+                        // 同步批量写会让前面的空落空），全部写完才统一失焦一次
+                        for (let i = 0; i < values.length; i++) {
                             const v = values[i] == null ? '' : values[i];
-                            if (!v) return;
-                            if (String(el.value || '').trim() === v) return;   // 已一致，不重复写
-                            setFieldValue(el, v);
-                        });
+                            if (!v) continue;
+                            const cur = readTextFields(getVisibleBox());
+                            const el = cur[i];
+                            if (!el) continue;
+                            if (String(el.value || '').trim() === v) continue;   // 已一致，不重复写
+                            writeFieldValue(el, v);
+                            await sleep(140);
+                        }
+                        blurTextFields(getVisibleBox());
 
                         await sleep(400);
 
@@ -3213,9 +3486,10 @@
                             return {ok: true, actual: lastActual, attempt};
                         }
                         if (lastActual) {
-                            // 已写入但回读与期望不完全一致（页面可能自动排版/截断），不反复重写
-                            progress(`⚠️ 第 ${num} 题已填入内容，但回读与期望不一致，请人工复核`, 'warn');
-                            return {ok: true, actual: lastActual, attempt, mismatch: true};
+                            // 只写进部分空：交给外层重试，不再当成成功
+                            progress(`⚠️ 第 ${num} 题第 ${attempt}/${attempts} 次填写不完整（回读：${briefAnswer(lastActual)}）`, 'warn');
+                            await sleep(600);
+                            continue;
                         }
                         progress(`⚠️ 第 ${num} 题第 ${attempt}/${attempts} 次填写后仍为空`, 'warn');
                         await sleep(600);
@@ -3243,7 +3517,8 @@
                         const curNum = getCurrentNum();
                         if (curNum && curNum !== String(num)) {
                             progress(`↪️ 页面已切换到第 ${curNum} 题，第 ${num} 题视为完成`, 'info');
-                            return {ok: true, actual: lastActual};
+                            // advanced：告知调用方页面已自己翻页，不要再点「下一题」
+                            return {ok: true, actual: lastActual, advanced: true};
                         }
                         if (r.ok) return {ok: true, actual: lastActual || r.actual};
                         if (r.nofield || r.empty) return {ok: false, actual: lastActual};
@@ -3337,7 +3612,7 @@
                                 if (!actual) {
                                     status = '❌ 未作答';
                                 } else if (!parts.length) {
-                                    status = '❌ 无参考答案';
+                                    status = '⚠️ 无参考答案';
                                     detail = actual;
                                 } else if (textMatch(parts, values)) {
                                     status = '✅ 正确';
@@ -3351,29 +3626,33 @@
                             } else {
                                 const options = readOptionEls(box);
                                 const actual = selectedLetters(options);
-                                const expectedLetters = answerToLetters(expected);
+                                // 与作答同口径：用 matchOptions 解析答案（字母 / 文字 / 判断题的 对错 都能认），
+                                // 不能用 answerToLetters——它只认纯字母，答案写“对”或“A. 地球”时会一律判错
+                                const targets = matchOptions(options, expected);
+                                const expectedLetters = targets.map(t => t.letter).join('');
                                 const expectedText = expectedLetters || '无要求';
                                 if (!actual) {
                                     status = '❌ 未作答';
+                                } else if (!targets.length) {
+                                    status = '⚠️ 无参考答案';
+                                    detail = actual;
+                                } else if (isSameSelection(actual, expectedLetters)) {
+                                    status = '✅ 正确';
+                                    successCount++;
                                 } else {
-                                    const txt = options.filter(isOptChecked).map(o => o.letter + '.' + o.content).join(' / ');
-                                    if (expectedLetters && isSameSelection(actual, expectedLetters)) {
-                                        status = '✅ 正确';
-                                        successCount++;
-                                    } else {
-                                        status = `❌ 错误 (当前${actual})`;
-                                        detail = txt;
-                                    }
+                                    status = `❌ 错误 (当前${actual}，期望${expectedLetters})`;
+                                    detail = options.filter(isOptChecked).map(o => o.letter + '.' + o.content).join(' / ');
                                 }
                                 results.push({题号: num, 期望: expectedText, 状态: status, 选项内容: detail});
                                 progress(`🔍 第 ${num} 题：${status}`, 'info');
                             }
                         }
 
-                        const next = getSwitchBtn('下一题');
-                        if (!next.btn || !next.canClick) break;
-                        next.btn.click();
-                        await sleep(700);
+                        // 前进一题：「下一题」为主，按钮不可点/无反应时才用答题卡兜底
+                        if (!await stepNext()) {
+                            progress('⚠️ 核对时无法前进到下一题，提前结束核对', 'warn');
+                            break;
+                        }
                     }
                     return {results, successCount, total: results.length};
                 }
@@ -3443,14 +3722,26 @@
 
                     const letterSet = new Set(isJudge ? [] : extractLetters(upper));
 
-                    return options.filter(opt => {
+                    // 第一轮只认精确命中（字母 / 选项文字完全相等）；
+                    // 有精确结果就直接用，避免「地球」把「地球自转」也算进来造成多选/选错
+                    const exact = options.filter(opt => {
                         if (letterSet.has(opt.letter)) return true;
                         const content = opt.content.toUpperCase().replace(/\s+/g, '');
                         const label = opt.labelText.toUpperCase().replace(/\s+/g, '');
                         for (const c of textCandidates) {
                             if (!c) continue;
                             if (content === c || label === c) return true;
-                            if (c.length >= 2 && (content.includes(c) || label.includes(c))) return true;
+                        }
+                        return false;
+                    });
+                    if (exact.length) return exact;
+
+                    return options.filter(opt => {
+                        const content = opt.content.toUpperCase().replace(/\s+/g, '');
+                        const label = opt.labelText.toUpperCase().replace(/\s+/g, '');
+                        for (const c of textCandidates) {
+                            if (!c || c.length < 2) continue;
+                            if (content.includes(c) || label.includes(c)) return true;
                         }
                         return false;
                     });
@@ -3532,7 +3823,7 @@
                     return {ok: false, actual: lastActual, attempt: attempts};
                 }
 
-                // 倒回第一题
+                // 倒回第一题（必须确认题号真的变成 1，否则后面的作答会从中间题开始，前面全部漏答）
                 async function rewindToFirst(onProgress) {
                     const progress = (msg, type) => {
                         try {
@@ -3541,27 +3832,23 @@
                         }
                     };
                     progress('🔄 正在倒回第一题…', 'info');
-                    // 优先：直接点击题号列表第一题
-                    let firstLi = document.querySelector('.jobclassallnumber-div ul li');
-                    if (!firstLi) {
-                        await sleep(500);
-                        firstLi = document.querySelector('.jobclassallnumber-div ul li');
+
+                    // 优先：点答题卡第一题（gotoNumber 内部会重查节点、重试并核验题号）
+                    if (await gotoNumber(0)) {
+                        if (String(getCurrentNum()) === '1' || !getCurrentNum()) return true;
                     }
-                    if (firstLi) {
-                        firstLi.click();
-                        console.log('已点击第一题');
-                        await sleep(700);
-                        return;
-                    }
-                    console.error('未找到第一题，改用连点上一题');
-                    // 兜底：连点「上一题」
+
+                    // 兜底：连点「上一题」直到到顶
+                    progress('🔄 改用连点「上一题」倒回…', 'info');
                     let maxBack = 100;
                     let prev = getSwitchBtn('上一题');
                     while (prev.btn && prev.canClick && maxBack-- > 0) {
                         prev.btn.click();
                         await sleep(400);
+                        if (String(getCurrentNum()) === '1') break;
                         prev = getSwitchBtn('上一题');
                     }
+                    return String(getCurrentNum()) === '1';
                 }
 
                 /**
@@ -3596,7 +3883,8 @@
                         const curNum = getCurrentNum();
                         if (curNum && curNum !== String(num)) {
                             progress(`↪️ 页面已切换到第 ${curNum} 题，第 ${num} 题视为完成`, 'info');
-                            return {ok: true, actual: lastActual};
+                            // advanced：告知调用方页面已自己翻页，不要再点「下一题」
+                            return {ok: true, actual: lastActual, advanced: true};
                         }
                         const box = getVisibleBox();
                         if (!box) break;
@@ -3618,10 +3906,46 @@
                     return {ok: false, actual: lastActual};
                 }
 
+                // 点击「下一题」后确认题号真的变了（页面切换有延迟，不能只按固定 sleep 判断）
+                async function waitNumChange(prevNum, timeoutMs) {
+                    const limit = timeoutMs || 1500;
+                    const started = Date.now();
+                    while (Date.now() - started < limit) {
+                        await sleep(70);
+                        const n = getCurrentNum();
+                        if (n && n !== prevNum) return n;
+                    }
+                    return getCurrentNum();
+                }
+
+                // 等待当前题号变成目标值（用于"倒回第一题"这类需要确认落点的地方）
+                async function waitNumIs(target, timeoutMs) {
+                    const limit = timeoutMs || 2000;
+                    const started = Date.now();
+                    while (Date.now() - started < limit) {
+                        await sleep(70);
+                        if (String(getCurrentNum()) === String(target)) return true;
+                    }
+                    return String(getCurrentNum()) === String(target);
+                }
+
+                // 点「下一题」并确认题号确实前进了；返回新题号，返回 null 表示没变化
+                async function clickNextAndWait(btn) {
+                    const before = getCurrentNum();
+                    btn.click();
+                    let after = await waitNumChange(before);
+                    if (!after || after === before) {
+                        await sleep(600);              // 慢页面再给一次机会
+                        after = getCurrentNum();
+                    }
+                    if (!after || after === before) return null;
+                    return after;
+                }
+
                 /**
                  * 从当前题开始逐题作答：每题选完立即校验修正，通过后再进入下一题。
-                 * 返回逐题结果用于完成后汇总（不再倒回第一题做全卷遍历检测）。
-                 * onlyNums 为 null 时处理所有有答案的题；为数组时只处理指定题号。
+                 * 关键：翻页必须以「页面实际停在哪一题」为准——作答过程中页面可能自己前进，
+                 * 若此时再点一次「下一题」就会整题跳过（典型表现：16 题之后直接到 18 题，17 题漏填）。
                  */
                 async function answerWalk(answers, onlyNums, onProgress) {
                     const progress = (msg, type) => {
@@ -3633,20 +3957,28 @@
                     const results = [];
                     progress('🚀 开始逐题作答…', 'info');
                     let guard = 500;
+                    let lastNum = null;
                     while (guard-- > 0) {
                         const num = getCurrentNum();
                         if (!num) {
                             progress('⚠️ 未能识别当前题目编号，流程中断', 'warn');
                             break;
                         }
+                        // 题号跳变说明中间有题没被作答，明确报出来，避免静默漏题
+                        if (!onlyNums && lastNum && Number(num) - Number(lastNum) > 1) {
+                            progress(`⚠️ 题号从第 ${lastNum} 题跳到第 ${num} 题，中间题目可能被跳过`, 'warn');
+                        }
+                        lastNum = num;
 
                         const ans = answers[num];
                         const ansEmpty = ans == null || (Array.isArray(ans) ? !ans.length : String(ans).trim() === '');
+                        let advanced = false;
                         if (ansEmpty) {
                             if (!onlyNums) progress(`⚠️ 第 ${num} 题无答案，跳过`, 'warn');
                         } else if (!onlyNums || onlyNums.indexOf(num) !== -1) {
                             progress(`👉 第 ${num} 题：作答 ${briefAnswer(ans)}`, 'info');
                             const r = await applyAndConfirmQuestion(num, ans, onProgress);
+                            advanced = !!r.advanced;
                             results.push({
                                 题号: num,
                                 期望: Array.isArray(ans) ? ans.join(' / ') : String(ans),
@@ -3655,12 +3987,16 @@
                             });
                         }
 
-                        const next = getSwitchBtn('下一题');
+                        // 页面已自己翻到下一题：此时再点「下一题」会跳过一题
+                        if (advanced) {
+                            progress(`⏭️ 第 ${num} 题作答后页面已自动前进，本轮不再点击「下一题」`, 'info');
+                            await sleep(500);
+                            continue;
+                        }
 
-                        if (next.btn && next.canClick) {
-                            next.btn.click();
-                            await sleep(800);
-                        } else {
+                        // 前进一题：「下一题」为主，按钮不可点/无反应时才用答题卡兜底
+                        if (!await stepNext()) {
+                            progress('⚠️ 无法前进到下一题，逐题作答结束', 'warn');
                             break;
                         }
                     }
@@ -3679,7 +4015,11 @@
                         return {ok: false, msg: '未找到题目（.questionBox），请确认答题页已加载'};
                     }
 
-                    await rewindToFirst(onProgress);
+                    const atFirst = await rewindToFirst(onProgress);
+                    if (!atFirst) {
+                        // 没确认回到第 1 题就往下走，前面几题会整段漏答，必须让用户知道
+                        progress('⚠️ 未能确认已回到第 1 题，将从当前题开始作答（前面题目可能漏答）', 'warn');
+                    }
                     const results = await answerWalk(answers, null, onProgress);
                     await clickSaveIfExists(onProgress);
 
@@ -3730,26 +4070,48 @@
                     let lastHash = '';
                     let guard = 500;
 
-                    await rewindToFirst(onProgress);
-                    progress('开始抓取题目…', 'info');
+                    const items = numberItems();
+                    const total = declaredTotal() || items.length;
 
+                    // 页面一次只渲染一道题：从第一题开始顺序读，靠「下一题」推进，
+                    // 按钮不可点或点了没反应时才用答题卡兜底（点题号在部分页面上不稳定）
+                    await rewindToFirst(onProgress);
+                    progress(`开始抓取题目（共 ${total} 题）…`, 'info');
+
+                    let lastStem = '';
+                    let lastNum = '';
                     while (catching && guard-- > 0) {
-                        const q = readQuestionForCatch();
+                        // 抓到就存、存完立刻翻页；读不到（内容还没渲染）才回退重抓
+                        let q = await readCatchReady(lastStem, lastNum);
+                        if (!q) {
+                            if (!await bounceNext()) {
+                                progress('⚠️ 当前题内容读取失败且无法重试，结束抓取', 'warn');
+                                break;
+                            }
+                            q = await readCatchReady(lastStem, lastNum);
+                        }
                         if (q) {
+                            lastStem = q.stem;
+                            lastNum = q.num;
                             const hash = q.num + '|' + q.stem.slice(0, 60);
                             if (hash !== lastHash) {
                                 lastHash = hash;
                                 caughtQuestions.push(q);
-                                progress(`已抓取 ${caughtQuestions.length} 题…`, 'info');
+                                progress(`已抓取 ${caughtQuestions.length}/${total || '?'} 题…`, 'info');
                             }
                         }
-                        const next = getSwitchBtn('下一题');
-                        if (!next.btn || !next.canClick) break;
-                        next.btn.click();
-                        await sleep(900);
+                        if (!await nextForCatch()) {
+                            progress(`⚠️ 无法前进到下一题（当前第 ${getCurrentNum() || '?'} 题，答题卡 ${numberItems().length} 项），结束抓取`, 'warn');
+                            break;
+                        }
+                    }
+
+                    if (total && caughtQuestions.length < total) {
+                        progress(`⚠️ 只抓到 ${caughtQuestions.length}/${total} 题，可再点一次重抓`, 'warn');
                     }
 
                     catching = false;
+                    paperSig = paperSignature();   // 记下这份卷的标识，后续同卷可直接复用
                     return caughtQuestions;
                 }
 
@@ -4119,16 +4481,38 @@
                     running = true;
                     setButtonsBusy(true);
 
-                    // 1. 抓取全部题目（倒回第一题逐题遍历，只读，不改动任何选择）
-                    setStatus('📥 正在抓取题目…', 'info');
+                    // 1. 先统一抓取全卷：已经抓过且还是同一份卷时直接复用，不再重走一遍
+                    const sig = paperSignature();
+                    const samePaper = caughtQuestions.length > 0 && (!sig || !paperSig || sig === paperSig);
                     let qs = [];
-                    try {
-                        qs = await catchQuestionsFlow((msg, type) => setStatus(msg, type));
-                    } catch (e) {
-                        setStatus('抓取失败：' + ((e && e.message) || e), 'error');
-                        running = false;
-                        setButtonsBusy(false);
-                        return;
+                    if (samePaper) {
+                        qs = caughtQuestions;
+                        setStatus(`📥 复用已抓取的 ${qs.length} 题（未重新遍历）`, 'info');
+                    } else {
+                        const oldSig = paperSig;
+                        // 抓取只是本地遍历，不消耗提问次数：抓不到就多抓几次
+                        for (let ct = 1; ct <= 2 && !qs.length; ct++) {
+                            setStatus(`📥 正在抓取题目${ct > 1 ? '（重试 ' + ct + '/2）' : ''}…`, 'info');
+                            try {
+                                qs = await catchQuestionsFlow((msg, type) => setStatus(msg, type));
+                            } catch (e) {
+                                qs = [];
+                                catching = false;   // 异常时内部标志可能没复位，会导致重抓被直接拦下
+                                if (ct >= 2) {
+                                    setStatus('抓取失败：' + ((e && e.message) || e), 'error');
+                                    running = false;
+                                    setButtonsBusy(false);
+                                    return;
+                                }
+                                setStatus('⚠️ 抓取异常（' + ((e && e.message) || e) + '），重抓一次…', 'warn');
+                                await new Promise(r => setTimeout(r, 800));
+                            }
+                        }
+                        // 换了一份作业：上一份的答案必须作废，否则题号相同会被误当成"已有答案"
+                        if (sig && oldSig && sig !== oldSig) {
+                            lastAiAnswers = null;
+                            console.log('🆕 检测到新的作业，已清空上一份的 AI 答案');
+                        }
                     }
                     renderView();
                     if (!qs.length) {
@@ -4137,23 +4521,59 @@
                         setButtonsBusy(false);
                         return;
                     }
-
-                    const text = buildAIText();
-                    if (!text) {
-                        setStatus('题目文本构建失败', 'error');
-                        running = false;
-                        setButtonsBusy(false);
-                        return;
-                    }
                     setCompactTotal(qs.length);
-                    setStatus(`✅ 已抓取 ${qs.length} 题，正在联系后台 DeepSeek…`, 'success');
 
-                    let res = null;
-                    for (let attempt = 1; attempt <= 2; attempt++) {
+                    // 2. 统一提问：只把“还没有答案”的题拼成一段补问一次，
+                    //    已答过的题不重问（同一份卷只有第一次需要全量提问）
+                    let answers = (lastAiAnswers && typeof lastAiAnswers === 'object')
+                        ? Object.assign({}, lastAiAnswers)
+                        : {};
+                    // 空字符串 / 空数组也算"还没答"，否则 AI 漏答会被当成已有答案
+                    const blankAns = v => v == null || (Array.isArray(v) ? !v.length : String(v).trim() === '');
+                    const missing = qs.filter(q => blankAns(answers[String(q.index)]));
+
+                    if (!missing.length) {
+                        setStatus(`✅ 已有覆盖 ${qs.length} 题的答案，直接填入（未再次提问）`, 'success');
+                    } else {
+                        const partial = missing.length < qs.length;
+                        let text = buildAIText(partial ? missing : null);
+                        if (!text) {
+                            setStatus('题目文本构建失败', 'error');
+                            running = false;
+                            setButtonsBusy(false);
+                            return;
+                        }
+                        if (partial) {
+                            text += '\n\n（本次只包含第 ' + missing.map(q => q.index).join('、') +
+                                ' 题，题号沿用原卷编号，只输出这些题的 JSON）';
+                            setStatus(`🔎 缺 ${missing.length} 题答案，只补问这些题（不重问已答的 ${qs.length - missing.length} 题）`, 'warn');
+                        } else {
+                            setStatus(`✅ 已抓取 ${qs.length} 题，先确认题目文本再发送`, 'success');
+                        }
+
+                        // 抓完先弹窗：用户可删题、补要求，确认后才真正提问
+                        const edited = await openTextEditor({
+                            title: '题目文本（' + missing.length + ' 题，发送前可修改）',
+                            sub: partial
+                                ? '这是补问清单，可继续删减；确认后发送，本次运行只提问一次'
+                                : '确认无误后点「发送给 AI」；本次运行只会提问一次',
+                            text: text
+                        });
+                        if (edited == null) {
+                            setStatus('已取消发送，题目已抓取但未提问', 'warn');
+                            running = false;
+                            setButtonsBusy(false);
+                            return;
+                        }
+                        text = edited;
+
+                        // 每次运行只提问一次：失败就停，不再自动重试/重派，避免多消耗提问次数
+                        let res = null;
                         try {
                             res = await ds.askDeepSeek(text, {
                                 timeoutMs: CONFIG.aiTimeoutMs,
-                                expectedCount: qs.length,
+                                expectedCount: missing.length,
+                                noRedispatch: true,
                                 onProgress: function (msg) {
                                     setStatus(msg, 'info');
                                 }
@@ -4161,25 +4581,25 @@
                         } catch (e) {
                             res = {error: '请求失败：' + ((e && e.message) || e)};
                         }
-                        if (res && res.answers) break;
-                        if (attempt === 1) {
-                            setStatus('⚠️ ' + ((res && res.error) || 'AI 未返回有效结果') + '，正在自动重试一次…', 'warn');
-                            await new Promise(r => setTimeout(r, 1500));
+
+                        if (!res || !res.answers) {
+                            setStatus(((res && res.error) || 'AI 作答失败') + '（本次运行不再自动重问，可直接再点一次或改用粘贴答案）', 'error');
+                            running = false;
+                            setButtonsBusy(false);
+                            return;
                         }
+                        answers = Object.assign(answers, res.answers);
                     }
 
-                    if (!res || !res.answers) {
-                        setStatus((res && res.error) || 'AI 作答失败', 'error');
-                        running = false;
-                        setButtonsBusy(false);
-                        return;
-                    }
-
-                    const answers = res.answers;
                     lastAiAnswers = answers;
                     if (answerTa) answerTa.value = JSON.stringify(answers);
-                    console.log('🤖 AI 返回答案:', answers);
-                    setStatus('✅ AI 已返回 ' + Object.keys(answers).length + ' 个答案，开始自动作答…', 'success');
+                    console.log('🤖 AI 答案:', answers);
+                    const stillMissing = qs.filter(q => blankAns(answers[String(q.index)]));
+                    if (stillMissing.length) {
+                        setStatus(`⚠️ 共 ${Object.keys(answers).length} 个答案，仍有 ${stillMissing.length} 题缺（下次运行只补问这些题），先填入已有部分…`, 'warn');
+                    } else {
+                        setStatus('✅ 共 ' + Object.keys(answers).length + ' 个答案，开始统一填入…', 'success');
+                    }
 
                     try {
                         const r = await autoAnswerAndSave(answers, (msg, type) => setStatus(msg, type));
@@ -4457,20 +4877,22 @@
                     if (q.children.length) q.children.forEach(c => appendQuestionLines(lines, c, no));
                 }
 
-                function buildAIText() {
-                    if (!caughtQuestions.length) return '';
+                // list 为空 = 整卷；传子集时只拼这些题（补问用，避免把已答过的题再问一遍）
+                function buildAIText(list) {
+                    const src = (Array.isArray(list) && list.length) ? list : caughtQuestions;
+                    if (!src.length) return '';
                     const lines = [];
                     lines.push(AI_PROMPT);
                     lines.push('');
                     lines.push('========== 题目开始 ==========');
-                    lines.push('作业名称：翻转课作业（共 ' + caughtQuestions.length + ' 题）');
+                    lines.push('作业名称：翻转课作业（共 ' + src.length + ' 题）');
                     const typeStat = {};
-                    caughtQuestions.forEach(q => {
+                    src.forEach(q => {
                         typeStat[q.typeName] = (typeStat[q.typeName] || 0) + 1;
                     });
                     lines.push('题型分布：' + Object.keys(typeStat).map(t => t + ' ' + typeStat[t] + ' 题').join('、'));
                     lines.push('');
-                    caughtQuestions.forEach(q => {
+                    src.forEach(q => {
                         appendQuestionLines(lines, q, '');
                         lines.push('');
                     });
