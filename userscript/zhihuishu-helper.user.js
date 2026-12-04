@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         智慧树 AI 答题助手
+// @name         智慧树 AI 答题助手（稳定版）
 // @namespace    https://scriptcat.org/
 // @version      2.1.1
 // @description  一个脚本覆盖两个页面：共享课作业(stuExamWeb)抓包解析题目 + 翻转课作业(atHomeworkExam)遍历抓取题目，均附带提示词交由后台 DeepSeek 获取答案 JSON 并自动作答
